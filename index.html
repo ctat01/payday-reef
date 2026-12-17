@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-kD8IZ/Jil4Q+Hrqdf1elLPfO5xCr+emzfT4FGnRlWJU=' 'sha256-deviK7Lx3lPdfOoO3oNze+U7A8//DYTki1xsS3Bhpx8='; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-u23F/hYcrQDhvFKrhNtoqvI7zjo/OHgpdgH9zZ8Y254=' 'sha256-tdBiBvbrH+cKOJrEXx2BU227wqkQxOee7XsyY0uMjDc='; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="theme-color" content="#1b6f86">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
@@ -304,6 +304,28 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
   .pip .fin, .pip.cheer, .checklist input:checked { animation: none !important; }
   * { transition: none !important; }
 }
+
+/* ---------- Same-size boxes everywhere ----------
+   iPhone Safari gives date inputs their own width and height, which pushed them past the card edge or under the next box. */
+.f input, .f select { height: 40px; }
+.f input[type="checkbox"] { height: 22px; }
+.f input[type="date"], .field-inline input[type="date"] {
+  -webkit-appearance: none; appearance: none; display: block; min-width: 0; max-width: 100%; line-height: 1.2;
+}
+.f input[type="date"]::-webkit-date-and-time-value { text-align: left; }
+.form-grid .toggle { margin-top: 0; align-self: end; min-height: 40px; }
+
+/* ---------- Allocation table: no sideways scrolling on phones ---------- */
+table.lines .acct-under { display: none; }
+@media (max-width: 600px) {
+  table.lines { font-size: 0.9rem; }
+  table.lines .c-acct { display: none; }
+  table.lines .acct-under { display: block; color: var(--muted); font-size: 0.8rem; }
+  table.lines th, table.lines td { padding: 8px 6px; }
+  table.lines th:first-child, table.lines td:first-child { padding-left: 0; }
+  table.lines th:last-child, table.lines td:last-child { padding-right: 0; }
+  table.lines th { white-space: normal; }
+}
 </style>
 </head>
 <body>
@@ -414,13 +436,15 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
     const lines = [];
     const warnings = [];
     let remaining = income;
+    const routes = me.routes || {};
+    const ROUTE = { bill: 'bills', debtMin: 'debts', extraDebt: 'debts', emergency: 'emergency', goal: 'goals' };
 
     function add(kind, item, required, extra) {
       required = Math.max(0, num(required));
       const funded = Math.max(0, Math.min(required, remaining));
       remaining -= funded;
       const l = Object.assign(
-        { kind, refId: item.id, name: item.name || '(unnamed)', account: item.account || '', required, funded, underfunded: funded + 0.005 < required },
+        { kind, refId: item.id, name: item.name || '(unnamed)', account: item.account || routes[ROUTE[kind]] || '', required, funded, underfunded: funded + 0.005 < required },
         extra || {}
       );
       lines.push(l);
@@ -511,6 +535,45 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
     return Math.max(0, Math.round(perPay(result.income, freqP)) - transfers);
   }
 
+  /* ---------- Pay schedule ----------
+     Dates are ISO strings (YYYY-MM-DD) handled in UTC so time zones and daylight saving never shift a day. */
+  const DAY = 86400000;
+  const toUTC = (iso) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10));
+  const fromUTC = (t) => new Date(t).toISOString().slice(0, 10);
+
+  /** The payday in a given month for "day of month" pay. dom 0 means the last day. */
+  function monthlyPayday(me, y, m) {
+    const len = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    const d = me.payDom === 0 ? len : Math.min(me.payDom, len);
+    let t = Date.UTC(y, m, d);
+    if (me.payWeekendEarly) {
+      const wd = new Date(t).getUTCDay();
+      if (wd === 6) t -= DAY; else if (wd === 0) t -= 2 * DAY;
+    }
+    return t;
+  }
+
+  /** Paydays near today: [the last one on or before today, the next one after today], or null if no schedule is set. */
+  function paydaysAround(me, todayISO) {
+    me = me || {};
+    const today = toUTC(todayISO);
+    if ((me.payFrequency === 'weekly' || me.payFrequency === 'fortnightly') && isoDate(me.payAnchor)) {
+      const step = (me.payFrequency === 'weekly' ? 7 : 14) * DAY;
+      const anchor = toUTC(me.payAnchor);
+      const last = anchor + Math.floor((today - anchor) / step) * step;
+      return [last, last + step].map(fromUTC);
+    }
+    if (me.payFrequency === 'monthly' && Number.isInteger(me.payDom) && me.payDom >= 0 && me.payDom <= 31) {
+      const d = new Date(today);
+      const y = d.getUTCFullYear(), m = d.getUTCMonth();
+      const days = [-1, 0, 1, 2].map((k) => monthlyPayday(me, y, m + k));
+      return [Math.max(...days.filter((t) => t <= today)), Math.min(...days.filter((t) => t > today))].map(fromUTC);
+    }
+    return null;
+  }
+  const lastPayday = (me, todayISO) => (paydaysAround(me, todayISO) || [null])[0];
+  const nextPayday = (me, todayISO) => (paydaysAround(me, todayISO) || [null, null])[1];
+
   /** Backups from the earlier household version can't be split per person, so they're not imported. */
   const isV1Backup = (raw) => isObj(raw) && Array.isArray(raw.people) && !isObj(raw.me);
 
@@ -545,6 +608,10 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
       payFrequency: freq(rawMe.payFrequency, 'fortnightly'),
       payAccount: text(rawMe.payAccount, 30),
       spendAccount: text(rawMe.spendAccount, 30),
+      payAnchor: isoDate(rawMe.payAnchor),
+      payDom: Number.isInteger(rawMe.payDom) && rawMe.payDom >= 0 && rawMe.payDom <= 31 ? rawMe.payDom : null,
+      payWeekendEarly: rawMe.payWeekendEarly === undefined ? true : Boolean(rawMe.payWeekendEarly),
+      routes: { bills: '', debts: '', goals: '', emergency: '' },
     };
 
     let accounts = DEFAULT_ACCOUNTS.slice();
@@ -561,6 +628,20 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
       name: text(g.name, 60), target: amount(g.target), saved: amount(g.saved), dueDate: isoDate(g.dueDate), monthly: amount(g.monthly),
       account: text(g.account, 30), isEmergency: Boolean(g.isEmergency),
     }));
+
+    // Where money goes by default. Older saves get each kind's most common account, and items on it then follow the default.
+    const KINDS = { bills: bills, debts: debts, goals: goals.filter((g) => !g.isEmergency), emergency: goals.filter((g) => g.isEmergency) };
+    if (isObj(rawMe.routes)) {
+      Object.keys(me.routes).forEach((k) => { me.routes[k] = text(rawMe.routes[k], 30); });
+    } else {
+      Object.keys(KINDS).forEach((k) => {
+        const counts = new Map();
+        KINDS[k].forEach((it) => it.account && counts.set(it.account, (counts.get(it.account) || 0) + 1));
+        const top = [...counts].sort((a, b) => b[1] - a[1])[0];
+        me.routes[k] = top ? top[0] : '';
+        KINDS[k].forEach((it) => { if (it.account && it.account === me.routes[k]) it.account = ''; });
+      });
+    }
 
     const rs = isObj(raw.shared) ? raw.shared : null;
     const shared = rs
@@ -598,7 +679,7 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
 
   const Engine = {
     PERIODS, num, toMonthly, perPay, monthsUntil, debtPayoffMonths,
-    allocate, sharedPlan, paydayTransfers, spendingPerPay, sanitizeState, isV1Backup, newId,
+    allocate, sharedPlan, paydayTransfers, spendingPerPay, sanitizeState, isV1Backup, newId, lastPayday, nextPayday,
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
@@ -624,6 +705,8 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
   const money = (n) => '$' + Math.round(E.num(n)).toLocaleString('en-AU');
   const todayISO = () => new Date().toLocaleDateString('en-CA');
   const monthYear = (d) => d.toLocaleDateString('en-AU', { month: 'short', year: 'numeric' });
+  const dayLabel = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' });
+  const shortDay = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
   const dateLabel = (iso) => monthYear(new Date(iso + 'T00:00:00'));
   const monthsFromNow = (n) => { const t = new Date(); return monthYear(new Date(t.getFullYear(), t.getMonth() + n, 1)); };
   const color = (kind) => `var(--c-${kind})`;
@@ -635,7 +718,8 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
     s.me.payAccount = 'CommBank';
     s.me.spendAccount = 'Up';
     s.shared.account = 'ING';
-    s.goals = [{ id: E.newId(), name: 'Emergency fund', target: '', saved: '', dueDate: null, monthly: 200, account: 'ING', isEmergency: true }];
+    s.me.routes = { bills: 'CommBank', debts: 'CommBank', goals: 'ING', emergency: 'ING' };
+    s.goals = [{ id: E.newId(), name: 'Emergency fund', target: '', saved: '', dueDate: null, monthly: 200, account: '', isEmergency: true }];
     return s;
   }
 
@@ -685,9 +769,11 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
 
   let state = loadState();
 
-  /** Open on a pay ticked in the last 6 days that isn't finished, else today. */
+  /** Open on the most recent payday if a schedule is set; otherwise a pay ticked in the last 6 days, else today. */
   function defaultPayDate() {
     const today = todayISO();
+    const last = E.lastPayday(state.me, today);
+    if (last) return last;
     const recent = Object.keys(state.ticks)
       .filter((d) => Object.keys(state.ticks[d]).length && d <= today && (new Date(today) - new Date(d)) / 86400000 <= 6)
       .sort();
@@ -802,7 +888,7 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
         </div>
         <div class="hero-text">
           <h1>${me.name ? `${h(me.name)}, here's` : "Here's"} where your ${money(total)} a month goes</h1>
-          <p>Everything else is already taken care of. Spend ${money(spendPay)} ${PAY_WORD[me.payFrequency]} and no more, and the rest stays on track.</p>
+          <p>Everything else is already taken care of. Spend ${money(spendPay)} ${PAY_WORD[me.payFrequency]} and no more, and the rest stays on track.${E.nextPayday(me, todayISO()) ? ` Next payday is ${h(dayLabel(E.nextPayday(me, todayISO())))}.` : ''}</p>
           <ul class="legend">${legend}</ul>
           <p class="small muted" style="margin-top:10px">Amounts per month</p>
         </div>
@@ -812,18 +898,18 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
       const ls = r.lines.filter((l) => l.kind === kind);
       if (!ls.length) return '';
       return `<tr class="group"><td colspan="4"><span class="dot" style="background:${color(kind)}"></span>${h(labels[kind])}</td></tr>` + ls.map((l) => `
-        <tr><td>${h(l.name)}${l.underfunded ? `<span class="short">Short ${money(l.required - l.funded)} a month</span>` : ''}</td>
-        <td>${h(l.account || '—')}</td><td class="r money">${money(l.funded)}</td><td class="r money">${money(E.perPay(l.funded, me.payFrequency))}</td></tr>`).join('');
+        <tr><td>${h(l.name)}<span class="acct-under">${h(l.account || 'No account set')}</span>${l.underfunded ? `<span class="short">Short ${money(l.required - l.funded)} a month</span>` : ''}</td>
+        <td class="c-acct">${h(l.account || '—')}</td><td class="r money">${money(l.funded)}</td><td class="r money">${money(E.perPay(l.funded, me.payFrequency))}</td></tr>`).join('');
     }).join('');
     const table = `
       <div class="panel">
         <h2>Every allocation</h2>
         <p>What goes where each time you're paid.</p>
         <div class="tbl-scroll"><table class="lines">
-          <thead><tr><th>Item</th><th>Account</th><th class="r">Per month</th><th class="r">Per pay</th></tr></thead>
+          <thead><tr><th>Item</th><th class="c-acct">Account</th><th class="r">Per month</th><th class="r">Per pay</th></tr></thead>
           <tbody>${rows}
             <tr class="group"><td colspan="4"><span class="dot" style="background:${color('spending')}"></span>Spending money</td></tr>
-            <tr><td>Yours to spend</td><td>${h(me.spendAccount || me.payAccount || '—')}</td><td class="r money">${money(r.spending)}</td><td class="r money">${money(spendPay)}</td></tr>
+            <tr><td>Yours to spend<span class="acct-under">${h(me.spendAccount || me.payAccount || 'No account set')}</span></td><td class="c-acct">${h(me.spendAccount || me.payAccount || '—')}</td><td class="r money">${money(r.spending)}</td><td class="r money">${money(spendPay)}</td></tr>
           </tbody>
         </table></div>
       </div>`;
@@ -872,7 +958,7 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
     const me = state.me;
     const r = E.allocate(state, new Date());
     const ticks = state.ticks[paydayDate] || {};
-    const head = `<div class="payday-head"><div><h2>Payday checklist</h2><p class="muted">${me.name ? h(me.name) + "'s" : 'Your'} pay into ${h(me.payAccount || 'your account')}</p></div>
+    const head = `<div class="payday-head"><div><h2>Payday checklist</h2><p class="muted">${me.name ? h(me.name) + "'s" : 'Your'} pay into ${h(me.payAccount || 'your account')}</p>${E.nextPayday(me, todayISO()) ? `<p class="small muted">Next payday: ${h(dayLabel(E.nextPayday(me, todayISO())))}</p>` : ''}</div>
       <label class="field-inline">Pay date<input type="date" id="pay-date" value="${h(paydayDate)}"></label></div>`;
 
     if (E.num(me.pay) <= 0) {
@@ -931,20 +1017,20 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
   const COLS = {
     bills: {
       cols: '2fr 1fr 1.2fr 1.3fr auto',
-      fields: [['name', 'Bill', 'text', 'wide'], ['amount', 'Amount ($)', 'money'], ['frequency', 'How often', 'freq'], ['account', 'Paid from', 'account']],
-      blank: () => ({ id: E.newId(), name: '', amount: '', frequency: 'monthly', account: state.me.payAccount || state.accounts[0] || '' }),
+      fields: [['name', 'Bill', 'text', 'wide'], ['amount', 'Amount ($)', 'money'], ['frequency', 'How often', 'freq'], ['account', 'Account', 'itemAccount']],
+      blank: () => ({ id: E.newId(), name: '', amount: '', frequency: 'monthly', account: '' }),
       add: 'Add a bill',
     },
     debts: {
       cols: '1.6fr 1fr 0.8fr 1fr 1.1fr 1.2fr auto',
-      fields: [['name', 'Debt', 'text', 'wide'], ['balance', 'Balance ($)', 'money'], ['rate', 'Interest (%)', 'money'], ['minPayment', 'Minimum ($)', 'money'], ['minFrequency', 'How often', 'freq'], ['account', 'Paid from', 'account']],
-      blank: () => ({ id: E.newId(), name: '', balance: '', rate: '', minPayment: '', minFrequency: 'monthly', account: state.accounts[0] || '' }),
+      fields: [['name', 'Debt', 'text', 'wide'], ['balance', 'Balance ($)', 'money'], ['rate', 'Interest (%)', 'money'], ['minPayment', 'Minimum ($)', 'money'], ['minFrequency', 'How often', 'freq'], ['account', 'Account', 'itemAccount']],
+      blank: () => ({ id: E.newId(), name: '', balance: '', rate: '', minPayment: '', minFrequency: 'monthly', account: '' }),
       add: 'Add a debt',
     },
     goals: {
       cols: '1.5fr 0.9fr 0.9fr 1.45fr 0.9fr 1.2fr 0.6fr auto',
-      fields: [['name', 'Saving for', 'text', 'wide'], ['target', 'Target ($)', 'money'], ['saved', 'Saved so far ($)', 'money'], ['dueDate', 'By when', 'date'], ['monthly', 'Or $ per month', 'money'], ['account', 'Saved in', 'account'], ['isEmergency', 'Emergency', 'check']],
-      blank: () => ({ id: E.newId(), name: '', target: '', saved: '', dueDate: null, monthly: '', account: state.accounts[0] || '', isEmergency: false }),
+      fields: [['name', 'Saving for', 'text', 'wide'], ['target', 'Target ($)', 'money'], ['saved', 'Saved so far ($)', 'money'], ['dueDate', 'By when', 'date'], ['monthly', 'Or $ per month', 'money'], ['account', 'Account', 'itemAccount'], ['isEmergency', 'Emergency', 'check']],
+      blank: () => ({ id: E.newId(), name: '', target: '', saved: '', dueDate: null, monthly: '', account: '', isEmergency: false }),
       add: 'Add a goal',
     },
   };
@@ -963,6 +1049,14 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
     let input;
     if (type === 'freq') input = `<select ${data}>${options(FREQS, v)}</select>`;
     else if (type === 'account') input = `<select ${data}>${options(state.accounts, v)}</select>`;
+    else if (type === 'itemAccount') {
+      const kind = where.list === 'goals' ? (item.isEmergency ? 'emergency' : 'goals') : where.list;
+      const def = state.me.routes[kind];
+      const vals = state.accounts.map((x) => [x, x]);
+      if (v && !state.accounts.includes(v)) vals.push([v, v]);
+      vals.unshift(['', def ? `Default (${def})` : 'Default (not set)']);
+      input = `<select ${data}>${vals.map(([x, l]) => `<option value="${h(x)}" ${x === (v || '') ? 'selected' : ''}>${h(l)}</option>`).join('')}</select>`;
+    }
     else if (type === 'money') input = `<input ${data} type="number" inputmode="decimal" min="0" step="0.01" value="${h(v)}">`;
     else if (type === 'date') input = `<input ${data} type="date" value="${h(v || '')}">`;
     else if (type === 'check') input = `<input ${data} type="checkbox" ${v ? 'checked' : ''}>`;
@@ -980,6 +1074,40 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
       <button class="btn ghost add" type="button" data-add="${list}">${cfg.add}</button>`;
   }
 
+  const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const addDays = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const weekdayOf = (iso) => new Date(iso + 'T00:00:00Z').getUTCDay();
+  /** The first date on or after today that falls on the weekday. */
+  const nextWeekday = (wd) => { const t = todayISO(); return addDays(t, (wd - weekdayOf(t) + 7) % 7); };
+
+  function payScheduleFields(me) {
+    const sel = (key, label, opts, value, cls) => `<label class="f ${cls || ''}"><span>${label}</span><select data-obj="me" data-key="${key}">${options(opts, value)}</select></label>`;
+    if (me.payFrequency === 'weekly' || me.payFrequency === 'fortnightly') {
+      const wd = me.payAnchor ? String(weekdayOf(me.payAnchor)) : '';
+      let out = sel('payWeekday', 'Payday', WEEKDAYS.map((d, i) => [String(i), d]), wd, me.payFrequency === 'weekly' ? 'two' : '');
+      if (me.payFrequency === 'fortnightly' && me.payAnchor) {
+        const first = nextWeekday(weekdayOf(me.payAnchor));
+        const today = todayISO();
+        const upcoming = E.lastPayday(me, today) === today ? today : E.nextPayday(me, today);
+        out += sel('payAnchor', 'Next one', [[first, shortDay(first)], [addDays(first, 7), shortDay(addDays(first, 7))]], upcoming);
+      }
+      return out;
+    }
+    if (me.payFrequency === 'monthly') {
+      const days = Array.from({ length: 31 }, (_, i) => [String(i + 1), ordinal(i + 1)]).concat([['0', 'Last day']]);
+      return sel('payDom', 'Day of the month', days, me.payDom == null ? '' : String(me.payDom)) +
+        `<label class="toggle two"><input type="checkbox" data-obj="me" data-key="payWeekendEarly" ${me.payWeekendEarly ? 'checked' : ''}>If it's a weekend, paid the Friday before</label>`;
+    }
+    return '';
+  }
+  const ordinal = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+  function nextPayNote(me) {
+    const next = E.nextPayday(me, todayISO());
+    const last = E.lastPayday(me, todayISO());
+    if (!next) return '';
+    return `<p class="small muted" style="margin-top:10px">${last === todayISO() ? '<strong>Today is payday.</strong> After that, ' : 'Next payday: '}${dayLabel(next)}.</p>`;
+  }
+
   function renderSetup() {
     const me = state.me, sh = state.shared;
     $('#setup').innerHTML = `${installBanner()}
@@ -990,9 +1118,10 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
           ${field({ obj: 'me' }, me, ['name', 'Your name', 'text', 'two'])}
           ${field({ obj: 'me' }, me, ['pay', 'Take-home pay ($)', 'money'])}
           ${field({ obj: 'me' }, me, ['payFrequency', 'Paid', 'freq'])}
+          ${payScheduleFields(me)}
           ${field({ obj: 'me' }, me, ['payAccount', 'Paid into', 'account', 'two'])}
-          ${field({ obj: 'me' }, me, ['spendAccount', 'Spending account', 'account', 'two'])}
         </div>
+        ${nextPayNote(me)}
       </div>
       <div class="panel">
         <h2>Your accounts</h2>
@@ -1000,6 +1129,17 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
         <div class="chips">
           ${state.accounts.map((a, i) => `<span class="chip">${h(a)}<button type="button" data-remove-account="${i}" aria-label="Remove ${h(a)}">×</button></span>`).join('')}
           <form class="chip-add" id="add-account"><input name="acct" placeholder="Add an account" maxlength="30" aria-label="New account name"><button class="btn ghost" type="submit">Add</button></form>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>Where your money goes</h2>
+        <p>The account each kind of money is moved to on payday. A bill, debt or goal can still pick its own account in its row below.</p>
+        <div class="form-grid">
+          ${field({ obj: 'me' }, me, ['spendAccount', 'Spending money', 'account', 'two'])}
+          ${field({ obj: 'routes' }, me.routes, ['bills', 'Bills', 'account', 'two'])}
+          ${field({ obj: 'routes' }, me.routes, ['debts', 'Debt repayments', 'account', 'two'])}
+          ${field({ obj: 'routes' }, me.routes, ['goals', 'Savings goals', 'account', 'two'])}
+          ${field({ obj: 'routes' }, me.routes, ['emergency', 'Emergency fund', 'account', 'two'])}
         </div>
       </div>
       <div class="panel shared-card">
@@ -1050,10 +1190,22 @@ table.lines .dot { display: inline-block; width: 12px; height: 12px; border-radi
   function onFieldChange(t) {
     let target = null;
     if (t.dataset.obj === 'me' || t.dataset.obj === 'shared') target = state[t.dataset.obj];
+    else if (t.dataset.obj === 'routes') target = state.me.routes;
     else if (t.dataset.list && Array.isArray(state[t.dataset.list])) target = state[t.dataset.list].find((x) => x.id === t.dataset.id);
     if (!target) return false;
-    target[t.dataset.key] = readValue(t);
+    const key = t.dataset.key;
+    if (key === 'payWeekday') state.me.payAnchor = t.value === '' ? null : nextWeekday(Number(t.value));
+    else if (key === 'payDom') state.me.payDom = t.value === '' ? null : Number(t.value);
+    else target[key] = readValue(t);
     saveState();
+    // Schedule and default-account changes alter other fields' options and the payday shown.
+    if (t.dataset.obj === 'routes' || ['payFrequency', 'payWeekday', 'payAnchor', 'payDom', 'payWeekendEarly'].includes(key)) {
+      paydayDate = defaultPayDate();
+      renderSetup();
+      const again = document.querySelector(`#setup [data-obj="${t.dataset.obj}"][data-key="${key}"]`);
+      if (again) again.focus();
+    }
+    if (key === 'isEmergency') renderSetup();
     refresh();
     return true;
   }

@@ -1,7 +1,7 @@
 /* Payday Reef offline support: keeps a copy of the app's own files so it opens without internet.
    It only ever fetches files from this same site. Your budget is never in these requests. */
 const PREFIX = 'payday-reef-';
-const CACHE = PREFIX + 'X9lvreHpfg';
+const CACHE = PREFIX + '57AER3eWTc';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-512.png', './icon-192.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
